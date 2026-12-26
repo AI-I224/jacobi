@@ -900,6 +900,8 @@ fn moe_all_to_all_dispatch_core(
         .broadcast_to(&[s_local, k])
         .reshape(&[n_assign]);
 
+    let flat_w = top_weights.reshape(&[n_assign]).to_f32().detach().clamp(0.0, 1.0);
+    let inv_w = &flat_w * -0.5 + 0.5;
     let (perm, e_sorted, valid_sorted) = match valid {
         Some(v) => {
             let v_bool = v
@@ -908,16 +910,17 @@ fn moe_all_to_all_dispatch_core(
                 .broadcast_to(&[s_local, k])
                 .reshape(&[n_assign])
                 .gt_scalar(0.0);
-            let v_inv = v_bool.where_scalars(0.0, 1.0).to_i32();
-            // Valid tokens of expert e sort strictly before invalid tokens of expert e.
-            let sort_key = (&flat_e + &flat_e) + &v_inv;
+            let v_off = v_bool.where_scalars(0.0, 1.0);
+            // Order per expert: valid tokens by descending routing weight [2e, 2e+0.5], then invalid [2e+1, 2e+1.5].
+            let sort_key = flat_e.to_f32() * 2.0 + &v_off + &inv_w;
             let p = sort_key.argsort();
             let es = flat_e.take(&p);
             let vs = v_bool.take(&p);
             (p, es, Some(vs))
         }
         None => {
-            let p = flat_e.argsort();
+            let sort_key = flat_e.to_f32() * 2.0 + &inv_w;
+            let p = sort_key.argsort();
             let es = flat_e.take(&p);
             (p, es, None)
         }
